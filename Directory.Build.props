@@ -12,7 +12,7 @@
 
         The GUID is this plugin's own, not the one 9p4/jellyfin-plugin-sso published:
         Jellyfin treats the two as different plugins, so one never updates into the
-        other. scripts/verify-plugin-guid.sh keeps it that way.
+        other. The shared GUID check, run by Lint and every release, keeps it that way.
     -->
     <PropertyGroup>
         <Version>1.0.0.0</Version>
