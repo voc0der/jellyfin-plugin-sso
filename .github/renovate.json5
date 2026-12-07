@@ -42,5 +42,11 @@
       automerge: false,
       dependencyDashboardApproval: true,
     },
+    {
+      // The shared workflows in voc0der/jellyfin-plugins are called at main, so a fix there
+      // reaches every plugin on its next run. Pinning them to a digest would freeze them.
+      matchPackageNames: ['voc0der/jellyfin-plugins'],
+      enabled: false,
+    },
   ],
 }

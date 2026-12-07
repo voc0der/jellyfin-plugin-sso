@@ -108,8 +108,8 @@ finding, keep its input as a test: in `FuzzInputs.Corpus`, or a test of its own,
 ## Coverage
 
 CI requires **100% C# line coverage** from a Release test run with coverlet and no
-exclusions. It uploads the Cobertura report as `csharp-coverage`, and prints line and branch
-coverage separately. The README badge is still **manually updated**; refresh it in the same
+exclusions. It uploads the Cobertura report as `coverage`, and prints line and branch
+coverage separately in the job summary. The README badge is still **manually updated**; refresh it in the same
 commit as any change that moves the rounded percentage meaningfully. JavaScript and browser
 coverage are not part of this number.
 
@@ -120,16 +120,14 @@ dotnet test tests/Jellyfin.Plugin.SsoAuthentication.Tests \
   --configuration Release \
   --collect:"XPlat Code Coverage" \
   --results-directory "$coverage_dir"
-python3 scripts/check-coverage.py "$coverage_dir"
+python3 ../jellyfin-plugins/plugin-ci/coverage.py "$coverage_dir" --minimum 100
 ```
 
-The gate uses the report's top-level `lines-covered` and `lines-valid` counts, without rounding,
-so even one uncovered line fails. The badge rounds that percentage to the nearest whole number. Missing,
-empty, invalid or multiple reports fail the check. The gate's own tests run with:
-
-```bash
-python3 -B -m unittest discover -s tests/coverage
-```
+The gate is the shared Lint's `coverage-minimum: 100`, whose script and tests live in
+[voc0der/jellyfin-plugins](https://github.com/voc0der/jellyfin-plugins/tree/main/plugin-ci). It uses the
+report's top-level `lines-covered` and `lines-valid` counts, without rounding, so even one uncovered line
+fails. The badge rounds that percentage to the nearest whole number. A missing, empty or invalid report
+fails the check.
 
 Badge colours: `brightgreen` at or above 95, `green` under 95, `yellowgreen` under 85, `yellow`
 under 75, `orange` under 60.
@@ -145,13 +143,16 @@ each condition. Branch coverage is reported but is not subject to the 100% line 
 Verify that the plugin GUID is consistent and not already used by a known catalog before the
 first release, and any time plugin metadata changes:
 
+Lint and every release run the shared check. To run it yourself, with
+[voc0der/jellyfin-plugins](https://github.com/voc0der/jellyfin-plugins) checked out beside this repository:
+
 ```bash
-bash scripts/verify-plugin-guid.sh
-CHECK_REMOTE_GUIDS=1 bash scripts/verify-plugin-guid.sh
+GUID_FILES="Jellyfin.Plugin.SsoAuthentication/SSOPlugin.cs Jellyfin.Plugin.SsoAuthentication/Config/config.js Jellyfin.Plugin.SsoAuthentication/Config/linking.js" \
+  ../jellyfin-plugins/plugin-ci/check-guid.sh --remote
 ```
 
 The GUID is this plugin's own. Do not use the one 9p4's plugin published: Jellyfin would then
-update a 9p4 installation into this plugin. The script refuses it.
+update a 9p4 installation into this plugin. The check refuses it.
 
 ## Names that must not change
 
@@ -208,8 +209,9 @@ done
 - Describe what your PR changes and why
 - Merging to `main` does not publish anything by itself. Add the `release` label before merging to cut a new tag and release; unlabelled changes go out with the next labelled merge
 
-**PR Develop Build** (Actions) builds the archive for every pull request, for testing on a server
-before it merges: it is attached to the pull request's run as `SSO_Authentication_pr-<number>_develop`.
+Every pull request's **Build and Release** run builds the archive, for testing on a server before
+it merges: it is attached to the run as `SSO_Authentication_0.0.0.<number>`, a version no release
+can be outranked by.
 
 ## Release Metadata
 
@@ -219,11 +221,30 @@ before it merges: it is attached to the pull request's run as `SSO_Authenticatio
   the version in `Directory.Build.props` if that is newer; raise it there to start a new line.
 
 This repository only runs actions pinned to a full commit SHA, so workflows reference them as
-`owner/action@<sha> # <version>`; Renovate keeps the pins current.
+`owner/action@<sha> # <version>`; Renovate keeps the pins current. That includes the actions inside
+the shared workflows it calls, which voc0der/jellyfin-plugins pins the same way.
 
 The workflows need `PLUGIN_REPO_TOKEN` (a secret that can dispatch to the combined catalogue) and
 the Renovate GitHub App's `RENOVATE_APP_CLIENT_ID` (a variable) and `RENOVATE_APP_PRIVATE_KEY` (a
 secret).
+
+## CI
+
+The workflows in `.github/workflows` call the shared plugin workflows in
+[voc0der/jellyfin-plugins](https://github.com/voc0der/jellyfin-plugins/blob/main/plugin-ci/README.md),
+which build, test, scan and release every plugin in the catalogue the same way. This repository
+supplies their inputs, and `build.sh`, which runs the tests, builds the plugin and packages the
+installable archive into `artifacts/`:
+
+```bash
+./build.sh                  # versioned as the project file says
+VERSION=1.0.0.1 ./build.sh  # what a release does
+```
+
+Every pull request's **Build and Release** run keeps a develop build as an artifact, versioned
+`0.0.0.<pull request>` so it can never outrank a release, for trying it on a server before it
+merges. `<JellyfinTargetAbi>` is the Jellyfin ABI the archive and the catalogue declare; revisit
+it whenever the Jellyfin packages move.
 
 ## LLM Disclosure
 
