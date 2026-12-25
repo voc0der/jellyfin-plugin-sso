@@ -1,0 +1,31 @@
+# Who can call each route this plugin adds to Jellyfin. Lint fails when the code differs from
+# this list. After an intended change, update it with:
+#   python3 ../jellyfin-plugins/plugin-ci/check-routes.py --write
+#
+# anyone: no sign-in. user: any signed-in user. admin: administrators only.
+
+admin   POST     /SSO/OID/Add/{provider}
+anyone  POST     /SSO/OID/Auth/{provider}
+admin   GET      /SSO/OID/Del/{provider}
+admin   GET      /SSO/OID/Get
+anyone  GET      /SSO/OID/GetNames
+admin   GET      /SSO/OID/States
+anyone  GET      /SSO/OID/p/{provider}
+anyone  GET      /SSO/OID/r/{provider}
+anyone  GET      /SSO/OID/redirect/{provider}
+anyone  GET      /SSO/OID/start/{provider}
+admin   POST     /SSO/SAML/Add/{provider}
+anyone  POST     /SSO/SAML/Auth/{provider}
+admin   GET      /SSO/SAML/Del/{provider}
+admin   GET      /SSO/SAML/Get
+anyone  GET      /SSO/SAML/GetNames
+anyone  GET      /SSO/SAML/p/{provider}
+anyone  POST     /SSO/SAML/p/{provider}
+anyone  POST     /SSO/SAML/post/{provider}
+anyone  GET      /SSO/SAML/start/{provider}
+admin   POST     /SSO/Unregister/{username}
+user    GET      /SSO/oid/links/{jellyfinUserId}
+user    GET      /SSO/saml/links/{jellyfinUserId}
+user    POST     /SSO/{mode}/Link/{provider}/{jellyfinUserId}
+user    DELETE   /SSO/{mode}/Link/{provider}/{jellyfinUserId}/{canonicalName}
+anyone  GET      /SSOViews/{viewName}
