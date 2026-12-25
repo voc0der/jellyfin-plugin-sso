@@ -25,13 +25,15 @@ namespace Jellyfin.Plugin.SsoAuthentication.Tests;
 public sealed class AutoSignInTests : IDisposable
 {
     // Jellyfin Web 12.4's page, cut down: its scripts are deferred, in its head.
-    private const string JellyfinWebPage = "<!doctype html><html dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Jellyfin</title>"
+    private const string JellyfinWebPage = "<!doctype html><html dir=\"ltr\"><head><meta charset=\"utf-8\">"
+        + "<link rel=\"manifest\" href=\"manifest.json\"><title>Jellyfin</title>"
         + "<style>html{background-color:#101010}</style>"
         + "<script defer=\"defer\" src=\"runtime.bundle.js?c4b2af8a2931aff1f2de\"></script>"
         + "<script defer=\"defer\" src=\"main.jellyfin.bundle.js?c4b2af8a2931aff1f2de\"></script>"
         + "</head><body dir=\"ltr\"><div id=\"reactRoot\"><div class=\"splashLogo\"></div></div></body></html>";
 
-    private const string FirstScript = "<script defer=\"defer\" src=\"runtime.bundle.js";
+    // Where the tag goes: past the page's encoding, and ahead of all it loads or shows.
+    private const string FirstContent = "<link rel=\"manifest\"";
 
     private readonly PluginScope _scope = new();
 
@@ -193,27 +195,36 @@ public sealed class AutoSignInTests : IDisposable
     }
 
     [Fact]
-    public void The_tag_is_deferred_versioned_and_escapes_the_address()
+    public void The_tag_is_versioned_escapes_the_address_and_holds_the_page_until_it_has_run()
     {
         var version = typeof(SSOPlugin).Assembly.GetName().Version;
 
         Assert.Equal(
-            $"<script defer src=\"../SSOViews/auto-sign-in.js?v={version}\" data-sso-auto-sign-in=\"../sso/OID/start/a&quot;b&lt;c&gt;&amp;d\"></script>",
+            $"<script src=\"../SSOViews/auto-sign-in.js?v={version}\" data-sso-auto-sign-in=\"../sso/OID/start/a&quot;b&lt;c&gt;&amp;d\"></script>",
             Tag("../sso/OID/start/a\"b<c>&d"));
     }
 
     [Fact]
-    public void The_tag_goes_ahead_of_jellyfin_webs_first_script()
+    public void The_tag_goes_ahead_of_all_jellyfin_web_loads_or_shows()
     {
         var page = AutoSignIn.Inject(Encoding.UTF8.GetBytes(JellyfinWebPage), "<tag>");
 
-        Assert.Equal(JellyfinWebPage.Replace(FirstScript, "<tag>" + FirstScript, StringComparison.Ordinal), Encoding.UTF8.GetString(page));
+        Assert.Equal(JellyfinWebPage.Replace(FirstContent, "<tag>" + FirstContent, StringComparison.Ordinal), Encoding.UTF8.GetString(page));
     }
 
     [Theory]
-    [InlineData("<html><head><title>x</title></head><body><script src=\"a.js\"></script></body></html>", "<html><head><title>x</title><tag></head><body><script src=\"a.js\"></script></body></html>")]
+    [InlineData("<head><meta charset=\"utf-8\"><title>x</title><script></script></head>", "<head><meta charset=\"utf-8\"><tag><title>x</title><script></script></head>")]
+    [InlineData("<head><STYLE>a{}</STYLE><title>x</title></head>", "<head><tag><STYLE>a{}</STYLE><title>x</title></head>")]
+    [InlineData("<head><script src=\"a.js\"></script><link href=\"a.css\"></head>", "<head><tag><script src=\"a.js\"></script><link href=\"a.css\"></head>")]
+    public void The_tag_goes_ahead_of_whichever_comes_first(string page, string expected)
+    {
+        Assert.Equal(expected, Encoding.UTF8.GetString(AutoSignIn.Inject(Encoding.UTF8.GetBytes(page), "<tag>")));
+    }
+
+    [Theory]
+    [InlineData("<html><head><meta name=\"linked\"></head><body><script src=\"a.js\"></script></body></html>", "<html><head><meta name=\"linked\"><tag></head><body><script src=\"a.js\"></script></body></html>")]
     [InlineData("<HTML><HEAD></HEAD></HTML>", "<HTML><HEAD><tag></HEAD></HTML>")]
-    public void A_page_with_no_script_in_its_head_gets_the_tag_at_the_end_of_it(string page, string expected)
+    public void A_page_that_loads_and_shows_nothing_in_its_head_gets_the_tag_at_the_end_of_it(string page, string expected)
     {
         Assert.Equal(expected, Encoding.UTF8.GetString(AutoSignIn.Inject(Encoding.UTF8.GetBytes(page), "<tag>")));
     }
@@ -259,7 +270,7 @@ public sealed class AutoSignInTests : IDisposable
 
         await Middleware(Serves(JellyfinWebPage)).InvokeAsync(context);
 
-        var page = JellyfinWebPage.Replace(FirstScript, Tag("../sso/OID/start/authelia") + FirstScript, StringComparison.Ordinal);
+        var page = JellyfinWebPage.Replace(FirstContent, Tag("../sso/OID/start/authelia") + FirstContent, StringComparison.Ordinal);
         Assert.Equal(page, Body(context));
         Assert.Equal(Encoding.UTF8.GetByteCount(page), context.Response.ContentLength);
         Assert.False(context.Response.Headers.ContainsKey("ETag"));
@@ -472,7 +483,7 @@ public sealed class AutoSignInTests : IDisposable
 
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
         Assert.False(context.Response.Headers.ContainsKey("Content-Encoding"));
-        var page = JellyfinWebPage.Replace(FirstScript, Tag("../sso/OID/start/authelia") + FirstScript, StringComparison.Ordinal);
+        var page = JellyfinWebPage.Replace(FirstContent, Tag("../sso/OID/start/authelia") + FirstContent, StringComparison.Ordinal);
         Assert.Equal(page, Body(context));
         Assert.Equal(Encoding.UTF8.GetByteCount(page), context.Response.ContentLength);
         Assert.Equal("no-cache", context.Response.Headers.CacheControl);

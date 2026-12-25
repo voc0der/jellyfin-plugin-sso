@@ -14,14 +14,15 @@ const script = await readFile(new URL('../../Views/auto-sign-in.js', import.meta
 
 const ORIGIN = 'http://jellyfin.test';
 const START = `${ORIGIN}/sso/OID/start/authelia`;
-const TAG = '<script defer src="../SSOViews/auto-sign-in.js?v=1.0.0.0" data-sso-auto-sign-in="../sso/OID/start/authelia"></script>';
+const TAG = '<script src="../SSOViews/auto-sign-in.js?v=1.0.0.0" data-sso-auto-sign-in="../sso/OID/start/authelia"></script>';
 const ANDROID_WEBVIEW = 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240805.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.39 Mobile Safari/537.36';
 const ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.39 Mobile Safari/537.36';
 
-// Jellyfin Web's page: the tag goes ahead of its scripts. Its main bundle here notes the address
-// it started at.
-const jellyfinWeb = (tag = TAG) => `<!doctype html><html><head><title>Jellyfin</title>${tag}`
-    + '<script defer src="main.jellyfin.bundle.js"></script></head><body><div id="reactRoot"></div></body></html>';
+// Jellyfin Web's page: the tag goes ahead of all it loads or shows. Its main bundle here notes the
+// address it started at.
+const jellyfinWeb = (tag = TAG) => `<!doctype html><html><head><meta charset="utf-8">${tag}<title>Jellyfin</title>`
+    + '<script defer src="main.jellyfin.bundle.js"></script></head>'
+    + '<body><div id="reactRoot"><div class="splashLogo">Jellyfin</div></div></body></html>';
 
 // The script's, so tests can tell what a note records without the script.
 function fingerprint(token) {
@@ -37,7 +38,7 @@ let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function browse({ userAgent, page = jellyfinWeb(), init, basePath = '', failure } = {}) {
+async function browse({ userAgent, page = jellyfinWeb(), init, basePath = '', failure, provider } = {}) {
     const context = await browser.newContext({ userAgent });
     if (init) {
         await context.addInitScript(init);
@@ -64,6 +65,10 @@ async function browse({ userAgent, page = jellyfinWeb(), init, basePath = '', fa
 
         if (url.pathname === '/framed') {
             return route.fulfill({ contentType: 'text/html', body: '<!doctype html><iframe src="/web/index.html"></iframe>' });
+        }
+
+        if (provider && url.pathname.startsWith('/sso/')) {
+            return provider(route);
         }
 
         if (failure && url.pathname.startsWith('/sso/')) {
@@ -142,6 +147,49 @@ test('a browser with no session goes straight to the provider', async () => {
         assert.equal(tried.token, '');
         assert.equal(tried.page, '');
         assert.equal(typeof tried.at, 'number');
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test('nothing of Jellyfin Web shows, runs or finishes downloading while the provider is slow to answer', async () => {
+    let answer;
+    const asked = new Promise(resolve => { answer = resolve; });
+    const { context, tab, errors } = await browse({ provider: route => { answer(route); } });
+    try {
+        // A browser asks for the page's scripts ahead of time, while it waits for this one.
+        const downloaded = [];
+        tab.on('requestfinished', request => downloaded.push(new URL(request.url()).pathname));
+        await context.route('**/main.jellyfin.bundle.js', async route => {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            await route.fulfill({ contentType: 'application/javascript', body: 'window.startedAt = location.href;' }).catch(() => {});
+        });
+
+        // The page as it stands each time the browser could paint it.
+        const seen = [];
+        await context.exposeBinding('seen', (_, state) => { seen.push(state); });
+        await context.addInitScript(() => {
+            const look = () => {
+                if (location.pathname === '/web/') {
+                    window.seen({ title: document.title, splash: !!document.querySelector('.splashLogo'), ran: !!window.startedAt });
+                }
+
+                requestAnimationFrame(look);
+            };
+            look();
+        });
+
+        await tab.goto(`${ORIGIN}/web/`, { waitUntil: 'commit' });
+        const start = await asked;
+        await new Promise(resolve => setTimeout(resolve, 500));
+
+        assert.deepEqual(downloaded, ['/web/', '/SSOViews/auto-sign-in.js']);
+        assert.ok(seen.length > 0);
+        assert.deepEqual(seen.filter(state => state.title || state.splash || state.ran), []);
+
+        await start.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Elsewhere</title>' });
+        await tab.waitForURL(START);
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -463,7 +511,7 @@ test('a tab that cannot note that it went does not go', async () => {
 });
 
 test('without the address, the script does nothing', async () => {
-    const { context, tab } = await browse({ page: jellyfinWeb('<script defer src="../SSOViews/auto-sign-in.js"></script>') });
+    const { context, tab } = await browse({ page: jellyfinWeb('<script src="../SSOViews/auto-sign-in.js"></script>') });
     try {
         assert.equal(await open(tab, '/web/'), false);
         assert.equal(await showLogin(tab, bounce), false);
@@ -486,7 +534,7 @@ test('a start attribute cannot execute script or choose an arbitrary destination
         '../sso/OID/start/%2e%2e',
         '../sso/OID/start/.'
     ]) {
-        const tag = `<script defer src="../SSOViews/auto-sign-in.js" data-sso-auto-sign-in="${value}"></script>`;
+        const tag = `<script src="../SSOViews/auto-sign-in.js" data-sso-auto-sign-in="${value}"></script>`;
         const { context, tab, errors } = await browse({ page: jellyfinWeb(tag) });
         try {
             assert.equal(await open(tab, '/web/'), false, value);
@@ -503,7 +551,7 @@ test('a start attribute cannot execute script or choose an arbitrary destination
 test('both protocols keep escaped provider names in one segment under a base path', async () => {
     for (const protocol of ['OID', 'SAML']) {
         const provider = 'Home%20Media%2F%C3%BC%3F';
-        const tag = `<script defer src="../SSOViews/auto-sign-in.js" data-sso-auto-sign-in="../sso/${protocol}/start/${provider}"></script>`;
+        const tag = `<script src="../SSOViews/auto-sign-in.js" data-sso-auto-sign-in="../sso/${protocol}/start/${provider}"></script>`;
         const { context, tab, errors } = await browse({ basePath: '/media', page: jellyfinWeb(tag) });
         try {
             await tab.goto(`${ORIGIN}/media/web/`, { waitUntil: 'commit' });

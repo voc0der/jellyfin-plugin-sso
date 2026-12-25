@@ -4,8 +4,9 @@
 // provider, instead of to Jellyfin's login page. Only the browser knows whether it is signed in,
 // so it is decided here. The browser goes:
 //
-// - straight away, before Jellyfin Web starts, when it holds no session at all and was not opened
-//   on one of the pages Jellyfin Web shows people who are not signed in;
+// - straight away, before any of Jellyfin Web shows or runs, when it holds no session at all and
+//   was not opened on one of the pages Jellyfin Web shows people who are not signed in. The tag is
+//   not deferred, so the browser has put nothing of the page past it on screen by then;
 // - otherwise when Jellyfin Web sends it to the login page because the page it was opened at
 //   needs someone signed in, which Jellyfin Web says by naming the server and that page
 //   (serverid and url).
@@ -172,7 +173,7 @@
     );
   }
 
-  function go(page, manual) {
+  function go(page, manual, unread) {
     // Noted first: a tab that cannot note that it went could go round in circles.
     var noted = write(session, TRIED, {
       token: fingerprint(storedToken()),
@@ -180,6 +181,12 @@
       page: page,
     });
     if (noted || manual) {
+      if (unread) {
+        // The provider can take a moment to answer, and the browser would download all of
+        // Jellyfin Web meanwhile, for nothing.
+        window.stop();
+      }
+
       window.location.assign("../sso/" + start.protocol + "/start/" + start.provider);
     }
   }
@@ -260,7 +267,7 @@
 
   var opened = pageOf(window.location.hash);
   if (!token && !isPublic(opened) && !stays()) {
-    go(opened);
+    go(opened, false, document.readyState === "loading");
   }
 
   document.addEventListener("viewshow", function (event) {

@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Mime;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.SsoAuthentication.Config;
@@ -34,6 +35,9 @@ internal static class AutoSignIn
     internal const string StartAttribute = "data-sso-auto-sign-in";
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    // The page's own meta elements stay ahead of the tag: its encoding has to be declared early.
+    private static readonly Regex FirstContent = new("<(?:title|link|style|script)\\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Where sign-in starts for the provider automatic sign-in uses, relative to Jellyfin Web's
@@ -127,20 +131,22 @@ internal static class AutoSignIn
     }
 
     /// <summary>
-    /// The script's tag. Deferred, so it runs once the page has been read; and with the plugin's
-    /// version in its address, so a browser never keeps an earlier release's script.
+    /// The script's tag. Neither deferred nor async: the browser waits for the script before it
+    /// reads the rest of the page, so someone sent to the provider never sees Jellyfin. With the
+    /// plugin's version in its address, a browser never keeps an earlier release's script.
     /// </summary>
     /// <param name="startPath">Where sign-in starts, from <see cref="StartPath"/>.</param>
     /// <returns>The tag.</returns>
     internal static string ScriptTag(string startPath)
     {
         var version = typeof(AutoSignIn).Assembly.GetName().Version;
-        return $"<script defer src=\"../SSOViews/{ScriptName}?v={version}\" {StartAttribute}=\"{WebUtility.HtmlEncode(startPath)}\"></script>";
+        return $"<script src=\"../SSOViews/{ScriptName}?v={version}\" {StartAttribute}=\"{WebUtility.HtmlEncode(startPath)}\"></script>";
     }
 
     /// <summary>
-    /// Adds the tag to Jellyfin Web's page, ahead of its first script, so the script runs before
-    /// Jellyfin Web starts; or at the end of its head, for a page with no script there.
+    /// Adds the tag to Jellyfin Web's page, ahead of the first thing in its head that names,
+    /// styles or loads anything, so the script runs before the page has a title or a request to
+    /// make; or at the end of its head, for a page with nothing of the kind.
     /// </summary>
     /// <param name="page">The page as Jellyfin serves it.</param>
     /// <param name="tag">The tag, from <see cref="ScriptTag"/>.</param>
@@ -163,8 +169,8 @@ internal static class AutoSignIn
             return null;
         }
 
-        var script = html.IndexOf("<script", 0, head, StringComparison.OrdinalIgnoreCase);
-        return Encoding.UTF8.GetBytes(html.Insert(script < 0 ? head : script, tag));
+        var first = FirstContent.Match(html, 0, head);
+        return Encoding.UTF8.GetBytes(html.Insert(first.Success ? first.Index : head, tag));
     }
 
     private static string Start(string protocol, string provider) => $"../sso/{protocol}/start/{Uri.EscapeDataString(provider)}";

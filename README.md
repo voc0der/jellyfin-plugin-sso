@@ -170,8 +170,12 @@ This setting does not turn off password sign-in or sign you out of the provider.
 [custom sign-in button](#a-sign-in-button-on-the-login-page) if automatic sign-in is disabled or
 you want to offer other providers.
 
-The plugin adds its script as Jellyfin serves the web page, without changing files on disk.
-A separately hosted copy of Jellyfin Web does not receive it. If the selected provider is
+The plugin adds its script as Jellyfin serves the web page, without changing files on disk. The
+browser runs it before it shows anything of that page, so someone who needs to sign in does not
+see Jellyfin first. If a proxy decides who may reach Jellyfin, `/SSOViews/auto-sign-in.js` has to
+be reachable wherever `/web/` is, or be answered by the proxy with a script of its own: while it
+is refused, Jellyfin Web loads as if automatic sign-in were off.
+A separately hosted copy of Jellyfin Web does not receive the script. If the selected provider is
 removed or disabled, the normal login page is shown, with a warning in the plugin settings and
 server log.
 
