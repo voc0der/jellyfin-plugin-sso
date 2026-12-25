@@ -14,7 +14,7 @@ VERSION="${VERSION:-$(grep -oP '(?<=<Version>)[^<]+' Directory.Build.props | hea
 SERVER="$(grep -oP '(?<=<JellyfinPackageVersion>)[^<]+' Directory.Build.props | head -1)"
 ABI="$(grep -oP '(?<=<JellyfinTargetAbi>)[^<]+' Directory.Build.props | head -1)"
 GUID="$(grep -oP '(?<=<PluginGuid>)[^<]+' Directory.Build.props | head -1)"
-PROJECT="Jellyfin.Plugin.SsoAuthentication/Jellyfin.Plugin.SsoAuthentication.csproj"
+PROJECT="Jellyfin.Plugin.SsoAuthentication.csproj"
 OUT="artifacts"
 
 # Exactly what the plugin needs at runtime, and nothing else.
@@ -32,7 +32,7 @@ fi
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-dotnet test --configuration Release --nologo -v q
+dotnet test tests/Jellyfin.Plugin.SsoAuthentication.Tests --configuration Release --nologo -v q
 
 # The archive contains a single top-level folder, which is what Jellyfin's installer
 # extracts into the plugins directory.

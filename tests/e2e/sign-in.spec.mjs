@@ -216,6 +216,27 @@ test.describe('automatic sign-in', () => {
         expect(starts).toEqual([]);
     });
 
+    test('nothing of Jellyfin is painted on the way to the provider', async ({ page }) => {
+        const painted = [];
+        await page.exposeBinding('jellyfinPainted', (_, entry) => { painted.push(entry); });
+        await page.addInitScript(origin => {
+            if (location.origin !== origin) return;
+            new PerformanceObserver(list => list.getEntries().forEach(({ name }) => window.jellyfinPainted(`${name} ${location.pathname}`)))
+                .observe({ type: 'paint', buffered: true });
+        }, JELLYFIN_URL);
+        const opened = [];
+        page.on('request', request => {
+            const url = new URL(request.url());
+            if (request.isNavigationRequest() && url.origin === JELLYFIN_URL) opened.push(url.pathname);
+        });
+
+        await page.goto(`${JELLYFIN_URL}/`, { waitUntil: 'commit' });
+        await expect(page.locator('#username-textfield')).toBeVisible();
+
+        expect(opened).toEqual(['/', '/web/', `/sso/OID/start/${PROVIDER}`]);
+        expect(painted).toEqual([]);
+    });
+
     test('explicit login and Android WebView keep the normal login page', async ({ page, browser }) => {
         await page.goto(`${JELLYFIN_URL}/web/#/login`);
         await expect(page.locator('#txtManualName')).toBeVisible();

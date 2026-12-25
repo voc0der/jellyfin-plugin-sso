@@ -19,13 +19,15 @@ jobs:
     uses: voc0der/jellyfin-plugins/.github/workflows/plugin-lint.yml@main
     with:
       guid-files: |
-        Jellyfin.Plugin.SsoAuthentication/SSOPlugin.cs
-        Jellyfin.Plugin.SsoAuthentication/Config/config.js
-        Jellyfin.Plugin.SsoAuthentication/Config/linking.js
+        SSOPlugin.cs
+        Config/config.js
+        Config/linking.js
+      format-projects: tests/Jellyfin.Plugin.SsoAuthentication.Tests/Jellyfin.Plugin.SsoAuthentication.Tests.csproj
+      test-projects: tests/Jellyfin.Plugin.SsoAuthentication.Tests/Jellyfin.Plugin.SsoAuthentication.Tests.csproj
       coverage-minimum: 100
       page-scripts: |
-        Jellyfin.Plugin.SsoAuthentication/Config/config.js
-        Jellyfin.Plugin.SsoAuthentication/Config/linking.js
-        Jellyfin.Plugin.SsoAuthentication/Config/linking.html
-        Jellyfin.Plugin.SsoAuthentication/Views/apiClient.js
-        Jellyfin.Plugin.SsoAuthentication/Views/auto-sign-in.js
+        Config/config.js
+        Config/linking.js
+        Config/linking.html
+        Views/apiClient.js
+        Views/auto-sign-in.js

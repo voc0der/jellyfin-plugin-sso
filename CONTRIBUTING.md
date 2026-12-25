@@ -24,8 +24,8 @@ ASP.NET Core, and a second copy in the plugin folder would give the plugin its o
 the server owns. A new runtime dependency belongs in `SHIPPED_DLLS` only if Jellyfin does not
 already have it.
 
-The settings page (`Jellyfin.Plugin.SsoAuthentication/Config`), the linking page and its scripts (`Jellyfin.Plugin.SsoAuthentication/Views`), and
-the page that completes sign-in (`Jellyfin.Plugin.SsoAuthentication/WebResponse.cs`) are embedded in the DLL. A change to
+The settings page (`Config`), the linking page and its scripts (`Views`), and
+the page that completes sign-in (`WebResponse.cs`) are embedded in the DLL. A change to
 any of them needs a rebuild to reach a server. There is no JavaScript build step.
 
 `Directory.Build.props` holds the version floor, the Jellyfin version the plugin is built
@@ -37,7 +37,7 @@ Three layers, all run by CI. The settings page and sign-in harnesses, and the fu
 only run for changes that can affect them.
 
 ```bash
-dotnet test --configuration Release
+dotnet test tests/Jellyfin.Plugin.SsoAuthentication.Tests --configuration Release
 (cd tests/config-page && npm ci && npm test)
 (cd tests/e2e && npm ci && npx playwright test)
 ```
@@ -66,7 +66,7 @@ failure recovery, redirect-loop prevention, app and frame detection, and restori
 `tests/e2e` signs in to a real Jellyfin 12 through a real Authelia, with the archive `build.sh`
 makes. It is the only test of what Jellyfin Web does with the session the plugin hands it, of the
 proxy in between, and of a standards-following provider's answers. Run it after any change under
-`Jellyfin.Plugin.SsoAuthentication/`; see [tests/e2e/README.md](tests/e2e/README.md).
+`Api/`, `Config/`, `Views/` or the sources beside them; see [tests/e2e/README.md](tests/e2e/README.md).
 
 ## Authentication fuzzing
 
@@ -147,7 +147,7 @@ Lint and every release run the shared check. To run it yourself, with
 [voc0der/jellyfin-plugins](https://github.com/voc0der/jellyfin-plugins) checked out beside this repository:
 
 ```bash
-GUID_FILES="Jellyfin.Plugin.SsoAuthentication/SSOPlugin.cs Jellyfin.Plugin.SsoAuthentication/Config/config.js Jellyfin.Plugin.SsoAuthentication/Config/linking.js" \
+GUID_FILES="SSOPlugin.cs Config/config.js Config/linking.js" \
   ../jellyfin-plugins/plugin-ci/check-guid.sh --remote
 ```
 
@@ -176,10 +176,12 @@ the markup asks for them by name; `PluginTests` checks every name it asks for is
 Run lint checks locally before opening a PR:
 
 ```bash
-dotnet format whitespace --verify-no-changes
-dotnet format style --verify-no-changes --severity warn
+for project in Jellyfin.Plugin.SsoAuthentication.csproj tests/Jellyfin.Plugin.SsoAuthentication.Tests; do
+  dotnet format "$project" whitespace --verify-no-changes
+  dotnet format "$project" style --verify-no-changes --severity warn
+done
 for script in Config/config.js Config/linking.js Views/apiClient.js Views/auto-sign-in.js; do
-  node --input-type=module --check < "Jellyfin.Plugin.SsoAuthentication/$script"
+  node --input-type=module --check < "$script"
 done
 ```
 

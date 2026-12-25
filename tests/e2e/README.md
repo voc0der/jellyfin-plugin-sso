@@ -16,8 +16,8 @@ sign-in through Authelia and Quick Connect still work and nobody is signed out, 
 is removed again.
 
 Automatic sign-in tests enable it through the dashboard without restarting, sign in through
-Authelia with and without an existing provider session, restore a requested page, keep existing
-Jellyfin sessions, renew revoked sessions, respect logout across tabs, leave explicit login and
+Authelia with and without an existing provider session, show nothing of Jellyfin on the way there,
+restore a requested page, keep existing Jellyfin sessions, renew revoked sessions, respect logout across tabs, leave explicit login and
 Android WebViews on the login page with an SSO button, recover from rejected sign-ins and failed
 session exchanges, and disable it again. A simulated Android NativeShell in Chromium checks that
 the button signs in with the app's device ID even when password forms and branding are hidden.
