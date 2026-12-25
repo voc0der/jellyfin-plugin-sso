@@ -32,8 +32,8 @@ jobs:
     uses: voc0der/jellyfin-plugins/.github/workflows/plugin-release.yml@main
     with:
       guid-files: |
-        Jellyfin.Plugin.SsoAuthentication/SSOPlugin.cs
-        Jellyfin.Plugin.SsoAuthentication/Config/config.js
-        Jellyfin.Plugin.SsoAuthentication/Config/linking.js
+        SSOPlugin.cs
+        Config/config.js
+        Config/linking.js
     secrets:
       plugin-repo-token: ${{ secrets.PLUGIN_REPO_TOKEN }}

@@ -9,8 +9,8 @@ import { chromium } from 'playwright';
 // sign every linked user in to a new, empty account.
 
 const PLUGIN_ID = '3c3b1a1d-7470-466f-a565-b3041e54724d';
-const html = await readFile(new URL('../../Jellyfin.Plugin.SsoAuthentication/Config/configPage.html', import.meta.url), 'utf8');
-const script = await readFile(new URL('../../Jellyfin.Plugin.SsoAuthentication/Config/config.js', import.meta.url), 'utf8');
+const html = await readFile(new URL('../../Config/configPage.html', import.meta.url), 'utf8');
+const script = await readFile(new URL('../../Config/config.js', import.meta.url), 'utf8');
 
 const configuration = () => ({
     SamlConfigs: { keycloak: { SamlEndpoint: 'https://keycloak.example.test/saml', Enabled: true } },

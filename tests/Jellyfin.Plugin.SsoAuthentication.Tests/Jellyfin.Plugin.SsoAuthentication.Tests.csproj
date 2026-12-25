@@ -43,7 +43,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Jellyfin.Plugin.SsoAuthentication\Jellyfin.Plugin.SsoAuthentication.csproj" />
+    <ProjectReference Include="..\..\Jellyfin.Plugin.SsoAuthentication.csproj" />
   </ItemGroup>
 
 </Project>

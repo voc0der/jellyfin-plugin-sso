@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 // provider is a request for the address sign-in starts at. tests/e2e runs the script on a real
 // Jellyfin Web with a real provider.
 
-const script = await readFile(new URL('../../Jellyfin.Plugin.SsoAuthentication/Views/auto-sign-in.js', import.meta.url), 'utf8');
+const script = await readFile(new URL('../../Views/auto-sign-in.js', import.meta.url), 'utf8');
 
 const ORIGIN = 'http://jellyfin.test';
 const START = `${ORIGIN}/sso/OID/start/authelia`;

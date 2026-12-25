@@ -11,17 +11,17 @@ on:
   pull_request:
     branches: [ main ]
     paths:
-      - 'Jellyfin.Plugin.SsoAuthentication/Config/**'
-      - 'Jellyfin.Plugin.SsoAuthentication/Views/auto-sign-in.js'
-      - 'Jellyfin.Plugin.SsoAuthentication/Api/AutoSignIn.cs'
+      - 'Config/**'
+      - 'Views/auto-sign-in.js'
+      - 'Api/AutoSignIn.cs'
       - 'tests/config-page/**'
       - '.github/workflows/config-page.yml'
   push:
     branches: [ main ]
     paths:
-      - 'Jellyfin.Plugin.SsoAuthentication/Config/**'
-      - 'Jellyfin.Plugin.SsoAuthentication/Views/auto-sign-in.js'
-      - 'Jellyfin.Plugin.SsoAuthentication/Api/AutoSignIn.cs'
+      - 'Config/**'
+      - 'Views/auto-sign-in.js'
+      - 'Api/AutoSignIn.cs'
       - 'tests/config-page/**'
       - '.github/workflows/config-page.yml'
   workflow_dispatch:
