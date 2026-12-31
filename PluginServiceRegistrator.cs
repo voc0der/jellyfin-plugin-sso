@@ -19,6 +19,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         // Always, as automatic sign-in can be turned on at any time from the settings page. Until
         // it is, Jellyfin Web's page passes through as Jellyfin serves it.
         serviceCollection.AddSingleton<IStartupFilter, AutoSignInStartupFilter>();
+        serviceCollection.AddSingleton<RefusedSignIns>();
         Register(serviceCollection, Environment.GetEnvironmentVariable(PasswordSignIn.EnvironmentVariable));
     }
 

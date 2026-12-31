@@ -6,7 +6,8 @@ the plugin installed and nginx terminating TLS in front of both, all in throwawa
 It checks that the plugin loads; that a member of the allowed group signs in, lands on Jellyfin
 Web's home screen with a new account, and gets the same account next time; that the admins group
 makes an administrator; that someone outside the allowed group is turned away with no account
-made; that an account made by sign-in cannot be signed in to with a password; that an account
+made; that a disabled account gets no session; that the dashboard's activity lists the sign-ins
+and the refused ones, with their addresses; that an account made by sign-in cannot be signed in to with a password; that an account
 Jellyfin would open with an empty password, as 9p4's plugin left its accounts on Jellyfin 12, is
 locked to sign-in once its owner signs in; that the settings page lists the provider in the
 dashboard; that an account with a password links an Authelia identity from

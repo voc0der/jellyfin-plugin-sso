@@ -4,6 +4,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.SsoAuthentication.Api;
 using Jellyfin.Plugin.SsoAuthentication.Config;
 using MediaBrowser.Controller.Authentication;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -131,11 +132,11 @@ public sealed class SamlFlowTests : IDisposable
     }
 
     [Fact]
-    public void The_providers_post_back_serves_the_page_that_finishes_signing_in()
+    public async Task The_providers_post_back_serves_the_page_that_finishes_signing_in()
     {
         var response = SignedResponse("alice", "jellyfin-users");
 
-        var result = Assert.IsType<ContentResult>(PostedBack(response).SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(response).SamlPost("test"));
 
         Assert.Equal("text/html", result.ContentType);
         Assert.Contains("'https://jellyfin.example.test/sso/SAML/Auth/test'", result.Content, StringComparison.Ordinal);
@@ -143,71 +144,74 @@ public sealed class SamlFlowTests : IDisposable
     }
 
     [Fact]
-    public void Relay_state_linking_serves_a_page_that_links_first()
+    public async Task Relay_state_linking_serves_a_page_that_links_first()
     {
-        var result = Assert.IsType<ContentResult>(PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test", relayState: "linking"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test", relayState: "linking"));
 
         Assert.Contains("if (true) await link(request, account);", result.Content, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Someone_without_an_allowed_role_is_turned_away()
+    public async Task Someone_without_an_allowed_role_is_turned_away()
     {
-        var result = Assert.IsType<ContentResult>(PostedBack(SignedResponse("mallory", "visitors")).SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("mallory", "visitors")).SamlPost("test"));
 
         Assert.Equal(StatusCodes.Status401Unauthorized, result.StatusCode);
+        _harness.Refusals.AssertOnly("mallory", "SSO (test): No allowed role");
     }
 
     [Fact]
-    public void Any_validly_signed_user_gets_in_when_no_roles_are_required()
+    public async Task Any_validly_signed_user_gets_in_when_no_roles_are_required()
     {
         Config.Roles = Array.Empty<string>();
 
-        var result = Assert.IsType<ContentResult>(PostedBack(SignedResponse("anyone")).SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("anyone")).SamlPost("test"));
 
         Assert.Equal("text/html", result.ContentType);
     }
 
     [Fact]
-    public void A_forged_post_back_is_refused()
+    public async Task A_forged_post_back_is_refused()
     {
         using var other = new SamlIdentityProvider("CN=Someone else");
         var forged = SamlIdentityProvider.Base64(other.Sign(SamlIdentityProvider.Unsigned("alice", new[] { "jellyfin-users" })));
 
-        var result = Assert.IsType<ObjectResult>(PostedBack(forged).SamlPost("test"));
+        var result = Assert.IsType<ObjectResult>(await PostedBack(forged).SamlPost("test"));
 
         Assert.Equal(StatusCodes.Status500InternalServerError, result.StatusCode);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The SAML response is not valid");
     }
 
     [Fact]
-    public void An_unknown_or_disabled_provider_is_refused()
+    public async Task An_unknown_or_disabled_provider_is_refused()
     {
-        Assert.IsType<BadRequestObjectResult>(PostedBack(SignedResponse("alice")).SamlPost("nope"));
+        Assert.IsType<BadRequestObjectResult>(await PostedBack(SignedResponse("alice")).SamlPost("nope"));
 
         Config.Enabled = false;
-        var disabled = Assert.IsType<ContentResult>(PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test"));
+        var disabled = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test"));
         Assert.Equal(StatusCodes.Status400BadRequest, disabled.StatusCode);
+        Assert.Empty(_harness.Refusals.Reported);
     }
 
     [Fact]
-    public void The_page_calls_back_to_the_address_the_request_came_in_on()
+    public async Task The_page_calls_back_to_the_address_the_request_came_in_on()
     {
         Config.SchemeOverride = "https";
         Config.PortOverride = 8920;
         var controller = PostedBack(SignedResponse("alice", "jellyfin-users"), pathBase: "/jellyfin");
         controller.HttpContext.Request.Scheme = "http";
 
-        var result = Assert.IsType<ContentResult>(controller.SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await controller.SamlPost("test"));
 
         Assert.Contains("'https://jellyfin.example.test:8920/jellyfin/sso/SAML/Auth/test'", result.Content, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Default_ports_are_left_out_of_the_address()
+    public async Task Default_ports_are_left_out_of_the_address()
     {
         Config.PortOverride = 443;
 
-        var result = Assert.IsType<ContentResult>(PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("alice", "jellyfin-users")).SamlPost("test"));
 
         Assert.Contains("'https://jellyfin.example.test/sso/SAML/Auth/test'", result.Content, StringComparison.Ordinal);
     }
@@ -280,6 +284,8 @@ public sealed class SamlFlowTests : IDisposable
         Assert.Equal("device-1", request.DeviceId);
         Assert.Equal("Firefox", request.DeviceName);
         Assert.Equal("Jellyfin Web", request.App);
+        Assert.Equal("192.0.2.7", request.RemoteEndPoint);
+        Assert.Empty(_harness.Refusals.Reported);
     }
 
     [Fact]
@@ -321,6 +327,7 @@ public sealed class SamlFlowTests : IDisposable
         await _harness.Users.DidNotReceive().CreateUserAsync(Arg.Any<string>());
         Assert.Empty(_sessionRequests);
         Assert.Empty(Config.CanonicalLinks);
+        _harness.Refusals.AssertOnly("mallory", "SSO (test): No allowed role");
     }
 
     [Fact]
@@ -336,12 +343,12 @@ public sealed class SamlFlowTests : IDisposable
     }
 
     [Fact]
-    public void Leaving_roles_unset_means_no_role_is_required()
+    public async Task Leaving_roles_unset_means_no_role_is_required()
     {
         // A provider added through the API without Roles has none, rather than an empty list.
         Config.Roles = null!;
 
-        var result = Assert.IsType<ContentResult>(PostedBack(SignedResponse("anyone")).SamlPost("test"));
+        var result = Assert.IsType<ContentResult>(await PostedBack(SignedResponse("anyone")).SamlPost("test"));
 
         Assert.Equal("text/html", result.ContentType);
     }
@@ -478,6 +485,21 @@ public sealed class SamlFlowTests : IDisposable
         Assert.IsType<ObjectResult>(result);
         await _harness.Users.DidNotReceive().CreateUserAsync(Arg.Any<string>());
         Assert.Empty(_sessionRequests);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The SAML response is not valid");
+    }
+
+    [Fact]
+    public async Task A_disabled_account_gets_no_session()
+    {
+        var existing = TestUsers.Create("alice", Guid.NewGuid());
+        existing.SetPermission(PermissionKind.IsDisabled, true);
+        Config.CanonicalLinks = new SerializableDictionary<string, Guid> { ["alice"] = existing.Id };
+        _harness.Users.GetUserById(existing.Id).Returns(existing);
+
+        await Assert.ThrowsAsync<SecurityException>(() => _harness.Create().SamlAuth("test", FromBrowser(SignedResponse("alice", "jellyfin-users"))));
+
+        Assert.Empty(_sessionRequests);
+        _harness.Refusals.AssertOnly("alice", "SSO (test): The account is disabled");
     }
 
     [Fact]

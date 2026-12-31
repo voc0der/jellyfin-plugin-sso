@@ -1,9 +1,11 @@
+using System.Net;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.SsoAuthentication.Api;
 using Jellyfin.Plugin.SsoAuthentication.Config;
 using MediaBrowser.Controller.Authentication;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -126,7 +128,9 @@ public sealed class OidFlowTests : IDisposable
         await _harness.Users.Received().UpdateUserAsync(account);
         await _harness.Sessions.Received(1).AuthenticateDirect(Arg.Is<AuthenticationRequest>(request =>
             request.UserId == account.Id && request.Username == "alice" && request.DeviceId == "device-1"
-            && request.DeviceName == "Firefox" && request.App == "Jellyfin Web" && request.AppVersion == "12.0"));
+            && request.DeviceName == "Firefox" && request.App == "Jellyfin Web" && request.AppVersion == "12.0"
+            && request.RemoteEndPoint == "192.0.2.7"));
+        Assert.Empty(_harness.Refusals.Reported);
         Assert.Empty(States);
         Assert.All(_idp.Requests, request => Assert.StartsWith("Jellyfin-Plugin-SsoAuthentication/", request.UserAgent, StringComparison.Ordinal));
 
@@ -189,6 +193,31 @@ public sealed class OidFlowTests : IDisposable
         Assert.Contains("Error preparing login:", result.Content, StringComparison.Ordinal);
         Assert.Empty(States);
         Assert.Contains(_idp.Requests, request => request.Path == "/par");
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The provider did not start the login");
+    }
+
+    [Fact]
+    public async Task A_provider_that_cannot_be_reached_is_reported()
+    {
+        _idp.Unreachable = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _harness.Create().OidChallenge("test"));
+
+        Assert.Empty(States);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The provider did not start the login");
+    }
+
+    [Fact]
+    public async Task A_provider_that_goes_away_during_the_login_is_reported()
+    {
+        var authorization = await Start();
+        var query = _idp.Callback(authorization);
+        _idp.Unreachable = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Callback(authorization, query));
+
+        Assert.False(States[authorization["state"]].Valid);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The provider did not confirm the login");
     }
 
     [Theory]
@@ -215,6 +244,7 @@ public sealed class OidFlowTests : IDisposable
         Assert.Equal(400, result.StatusCode);
         Assert.StartsWith("Error logging in:", result.Content, StringComparison.Ordinal);
         Assert.False(States[authorization["state"]].Valid);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (test): The provider did not confirm the login");
         Assert.IsType<ObjectResult>(await _harness.Create().OidAuth("test", FromBrowser(authorization["state"])));
         await _harness.Sessions.DidNotReceiveWithAnyArgs().AuthenticateDirect(default!);
         Assert.Empty(_created);
@@ -453,6 +483,7 @@ public sealed class OidFlowTests : IDisposable
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => _harness.Create().OidAuth("test", FromBrowser(authorization["state"])));
 
         Assert.Equal("The account signing in no longer exists.", error.Message);
+        _harness.Refusals.AssertOnly("alice", "SSO (test): The sign-in could not be finished");
         await _harness.Sessions.DidNotReceiveWithAnyArgs().AuthenticateDirect(default!);
         Assert.Empty(_created);
     }
@@ -475,5 +506,102 @@ public sealed class OidFlowTests : IDisposable
 
         await _harness.Sessions.DidNotReceiveWithAnyArgs().AuthenticateDirect(default!);
         Assert.Empty(_created);
+    }
+
+    [Fact]
+    public async Task Someone_without_an_allowed_role_is_reported_by_name()
+    {
+        _idp.Claims["preferred_username"] = "mallory";
+        _idp.Claims["groups"] = new[] { "visitors" };
+
+        var result = Assert.IsType<ContentResult>(await Callback(await Start()));
+
+        Assert.Equal(401, result.StatusCode);
+        _harness.Refusals.AssertOnly("mallory", "SSO (test): No allowed role");
+    }
+
+    [Theory]
+    [InlineData("disabled", "The account is disabled")]
+    [InlineData("remote", "The account may not be used from outside the local network")]
+    [InlineData("schedule", "The account may not be used at this time")]
+    public async Task An_account_jellyfin_would_turn_away_gets_no_session(string restriction, string reason)
+    {
+        var account = Linked(restriction);
+        _idp.Claims["groups"] = new[] { "members", "tv" };
+        var authorization = await Start();
+        await Callback(authorization);
+
+        await Assert.ThrowsAsync<SecurityException>(() => _harness.Create().OidAuth("test", FromBrowser(authorization["state"])));
+
+        _harness.Refusals.AssertOnly("alice", "SSO (test): " + reason);
+        await _harness.Sessions.DidNotReceiveWithAnyArgs().AuthenticateDirect(default!);
+        await _harness.Users.DidNotReceiveWithAnyArgs().UpdateUserAsync(default!);
+        Assert.False(account.HasPermission(PermissionKind.EnableLiveTvManagement));
+        Assert.True(account.HasPermission(PermissionKind.EnableAllFolders));
+    }
+
+    [Fact]
+    public async Task An_account_kept_to_the_local_network_signs_in_from_there()
+    {
+        Linked("remote");
+        _harness.Network.IsInLocalNetwork(IPAddress.Parse("192.0.2.7")).Returns(true);
+        var authorization = await Start();
+        await Callback(authorization);
+
+        Assert.IsType<OkObjectResult>(await _harness.Create().OidAuth("test", FromBrowser(authorization["state"])));
+
+        Assert.Empty(_harness.Refusals.Reported);
+    }
+
+    [Theory]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, true)]
+    public async Task Only_administrators_sign_in_outside_their_hours(bool rolesDecide, bool adminByRole, bool adminAlready, bool signsIn)
+    {
+        var account = Linked("schedule");
+        account.SetPermission(PermissionKind.IsAdministrator, adminAlready);
+        Config.EnableAuthorization = rolesDecide;
+        _idp.Claims["groups"] = adminByRole ? new[] { "members", "admins" } : new[] { "members" };
+        var authorization = await Start();
+        await Callback(authorization);
+
+        var error = await Record.ExceptionAsync(() => _harness.Create().OidAuth("test", FromBrowser(authorization["state"])));
+
+        Assert.Equal(signsIn, error is null);
+        Assert.Equal(signsIn ? 0 : 1, _harness.Refusals.Reported.Count());
+        await _harness.Sessions.Received(signsIn ? 1 : 0).AuthenticateDirect(Arg.Any<AuthenticationRequest>());
+    }
+
+    [Fact]
+    public async Task A_session_jellyfin_refuses_to_open_is_reported_with_its_reason()
+    {
+        var refusal = new SecurityException("User is at their maximum number of sessions.");
+        _harness.Sessions.AuthenticateDirect(Arg.Any<AuthenticationRequest>()).Returns(Task.FromException<AuthenticationResult>(refusal));
+        var authorization = await Start();
+        await Callback(authorization);
+
+        Assert.Same(refusal, await Assert.ThrowsAsync<SecurityException>(() => _harness.Create().OidAuth("test", FromBrowser(authorization["state"]))));
+
+        _harness.Refusals.AssertOnly("alice", "SSO (test): User is at their maximum number of sessions");
+    }
+
+    /// <summary>An account alice has signed in to before, since restricted by an administrator.</summary>
+    private User Linked(string restriction)
+    {
+        var account = TestUsers.Create("alice", Guid.NewGuid());
+        account.Password = "existing-password-hash";
+        account.SetPermission(PermissionKind.IsDisabled, restriction == "disabled");
+        account.SetPermission(PermissionKind.EnableRemoteAccess, restriction != "remote");
+        if (restriction == "schedule")
+        {
+            // One that never opens: it ends when it starts.
+            account.AccessSchedules.Add(new AccessSchedule(DynamicDayOfWeek.Everyday, 0, 0, account.Id));
+        }
+
+        _harness.Users.GetUserById(account.Id).Returns(account);
+        Config.CanonicalLinks = new SerializableDictionary<string, Guid> { ["alice"] = account.Id };
+        return account;
     }
 }

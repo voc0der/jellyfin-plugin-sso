@@ -15,6 +15,14 @@ export async function jellyfinUser(name) {
     return users.find(user => user.Name === name);
 }
 
+// The sign-ins in the dashboard's activity, newest first. Jellyfin writes each from the event that
+// other plugins, such as Webhook, get too.
+export async function signInActivity() {
+    const { Items } = await admin('GET', '/System/ActivityLog/Entries?limit=100');
+    return Items.filter(entry => /^Authentication(Succeeded|Failed)$/.test(entry.Type))
+        .map(entry => ({ type: entry.Type, text: entry.Name, from: entry.ShortOverview }));
+}
+
 // Starts a sign-in the way a "Sign in with SSO" button does, and signs in at Authelia's portal.
 export async function signInAtAuthelia(page, name, start = `${JELLYFIN_URL}/sso/OID/start/${PROVIDER}`) {
     await page.goto(start);

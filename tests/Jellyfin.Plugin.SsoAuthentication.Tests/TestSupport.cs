@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Xml;
@@ -7,7 +8,10 @@ using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.SsoAuthentication.Api;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Events.Authentication;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Providers;
@@ -269,6 +273,11 @@ internal sealed class ControllerHarness
 
     public RecordingLogger<SSOController> Log { get; } = new();
 
+    public INetworkManager Network { get; } = Substitute.For<INetworkManager>();
+
+    /// <summary>Gets the refused sign-ins Jellyfin was told about, and with that whoever listens to it.</summary>
+    public RefusalRecorder Refusals { get; } = new();
+
     public SSOController Create(string scheme = "https", string host = "jellyfin.example.test", string pathBase = "", string path = "/sso/test")
     {
         var controller = new SSOController(
@@ -280,9 +289,12 @@ internal sealed class ControllerHarness
             Crypto,
             Providers,
             HttpClients,
-            ServerConfiguration);
+            ServerConfiguration,
+            Network,
+            Refusals.Reporter);
 
         var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.7");
         context.Request.Scheme = scheme;
         context.Request.Host = new HostString(host);
         context.Request.PathBase = pathBase;
@@ -297,6 +309,41 @@ internal sealed class ControllerHarness
         Authorization.GetAuthorizationInfo(Arg.Any<HttpRequest>())
             .Returns(new AuthorizationInfo { User = user, IsAuthenticated = true, Token = "user-token" });
     }
+}
+
+/// <summary>
+/// The plugin's reporter of refused sign-ins, and what Jellyfin's failed sign-in event said.
+/// </summary>
+internal sealed class RefusalRecorder
+{
+    private readonly List<AuthenticationRequestEventArgs> _events = new();
+
+    public RefusalRecorder()
+    {
+        Events.PublishAsync(Arg.Do<AuthenticationRequestEventArgs>(_events.Add)).Returns(Task.CompletedTask);
+        Reporter = new RefusedSignIns(Events, Log, Clock);
+    }
+
+    public IEventManager Events { get; } = Substitute.For<IEventManager>();
+
+    public RecordingLogger<RefusedSignIns> Log { get; } = new();
+
+    public TestClock Clock { get; } = new();
+
+    public RefusedSignIns Reporter { get; }
+
+    public IEnumerable<(string? Username, string? App, string? Address)> Reported
+        => _events.Select(refusal => (refusal.Username, refusal.App, refusal.RemoteEndPoint));
+
+    /// <summary>Checks that one refusal was reported, from the address every test request has.</summary>
+    public void AssertOnly(string username, string app) => Assert.Equal((username, app, "192.0.2.7"), Assert.Single(Reported));
+}
+
+internal sealed class TestClock : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => Now;
 }
 
 /// <summary>

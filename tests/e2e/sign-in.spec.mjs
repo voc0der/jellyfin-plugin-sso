@@ -9,6 +9,7 @@ import {
     passwordSignIn,
     quickConnectSignIn,
     restartJellyfin,
+    signInActivity,
     signInAsAdmin,
     signInAtAuthelia,
     signInWithPassword,
@@ -30,6 +31,9 @@ import {
 // Accounts carry this as their authentication provider when sign-in created them: it keeps
 // them from signing in with a password.
 const SSO_PROVIDER_ID = 'Jellyfin.Plugin.SsoAuthentication.Api.SSOController';
+
+// What the dashboard's activity says of where a sign-in came from.
+const ADDRESS = expect.stringMatching(/^IP address: \d+\.\d+\.\d+\.\d+$/);
 
 test.describe.configure({ mode: 'serial' });
 
@@ -116,6 +120,32 @@ test('someone outside the Jellyfin group is turned away and gets no account', as
     await expect(page.locator('body')).toHaveText('Error. Check permissions.');
     expect(page.url()).toContain(`/sso/OID/redirect/${PROVIDER}`);
     expect(await jellyfinUser('mallory')).toBeUndefined();
+});
+
+test('the dashboard\'s activity has both, with the address they came from', async () => {
+    const activity = await signInActivity();
+
+    expect(activity).toContainEqual({ type: 'AuthenticationSucceeded', text: 'alice successfully authenticated', from: ADDRESS });
+    expect(activity).toContainEqual({ type: 'AuthenticationFailed', text: 'Failed login attempt from mallory', from: ADDRESS });
+    expect(activity.filter(entry => /mallory successfully/.test(entry.text))).toEqual([]);
+});
+
+test('a disabled account is turned away, and the activity says so', async ({ page }) => {
+    const alice = await jellyfinUser('alice');
+    const signedIn = async () => (await signInActivity()).filter(entry => entry.text === 'alice successfully authenticated').length;
+    const before = await signedIn();
+    await admin('POST', `/Users/${alice.Id}/Policy`, { ...alice.Policy, IsDisabled: true });
+
+    try {
+        await signInAtAuthelia(page, 'alice');
+
+        await expect(page.locator('body')).toHaveText('Sign-in failed. Return to Jellyfin and try again.');
+        expect(await signInActivity()).toContainEqual({ type: 'AuthenticationFailed', text: 'Failed login attempt from alice', from: ADDRESS });
+        expect(await signedIn()).toBe(before);
+        expect((await jellyfinUser('alice')).Policy.IsDisabled).toBe(true);
+    } finally {
+        await admin('POST', `/Users/${alice.Id}/Policy`, alice.Policy);
+    }
 });
 
 test('an account made by sign-in cannot sign in with a password', async () => {
@@ -387,6 +417,10 @@ test.describe('JELLYFIN_ENABLE_PASSWORD_LOGIN', () => {
         // Polled, because Jellyfin writes its log in the background.
         await expect.poll(jellyfinLogs).toContain('Password sign-in is off: JELLYFIN_ENABLE_PASSWORD_LOGIN is false');
         await expect.poll(async () => (await jellyfinLogs()).match(/Refused a password sign-in from /g)?.length).toBe(3);
+
+        // In the dashboard's activity too, once for the three: nobody has said whose they are.
+        expect((await signInActivity()).filter(entry => entry.text === 'Failed login attempt from (unknown)'))
+            .toEqual([{ type: 'AuthenticationFailed', text: 'Failed login attempt from (unknown)', from: ADDRESS }]);
 
         // The harness's admin session was signed in with a password, before.
         expect((await admin('GET', '/Users/Me')).Name).toBe(ADMIN.name);

@@ -49,6 +49,7 @@ It continues [9p4/jellyfin-plugin-sso](https://github.com/9p4/jellyfin-plugin-ss
 - People with an existing Jellyfin account link their provider identity themselves at `/SSOViews/linking`
 - Accounts made by sign-in have no usable password: they sign in through the provider only. So does an existing account that would take an empty password, once its owner signs in
 - Password sign-in can be [turned off](#turning-off-password-sign-in) for the whole server with `JELLYFIN_ENABLE_PASSWORD_LOGIN=false` in its environment, and back on by removing it
+- [Refused sign-ins](#refused-sign-ins) appear in the dashboard's activity, and the Webhook plugin can send them
 - Imports the providers and linked accounts of 9p4's plugin on first start
 - Optional profile pictures from a provider claim
 - A settings page for OpenID providers, and an API for both protocols
@@ -198,7 +199,7 @@ Jellyfin then answers every username and password, right or wrong, with 403 Forb
 
 Before turning passwords off, make sure an administrator can sign in through the provider (`adminRoles`), or nobody will reach the dashboard. To turn passwords back on, remove the variable or set it to `true`, and restart Jellyfin. That is also the way back in when the provider is down: the switch is in the server's environment, so changing it needs nobody to sign in. Unset, or set to anything but `false`, passwords work as they always have.
 
-At startup, the log says when passwords are off, and warns of a value that is neither `true` nor `false`. Each refused password sign-in is logged with the address it came from.
+At startup, the log says when passwords are off, and warns of a value that is neither `true` nor `false`. Each refused password sign-in is logged with the address it came from, and [reported to Jellyfin](#refused-sign-ins).
 
 Jellyfin Web still shows its password form. To leave only Quick Connect and the [sign-in button](#a-sign-in-button-on-the-login-page), add this to **Custom CSS code** too:
 
@@ -210,6 +211,29 @@ Jellyfin Web still shows its password form. To leave only Quick Connect and the 
   display: none !important;
 }
 ```
+
+### Refused sign-ins
+
+Each sign-in the plugin refuses is reported to Jellyfin as a failed login, as a wrong password is. It appears under **Dashboard -> Activity** with the username and address, and the [Webhook plugin](https://github.com/jellyfin/jellyfin-plugin-webhook) sends it as **Authentication Failure**. Successful sign-ins are sent as **Authentication Success**.
+
+The reason is in the server log, and in Webhook's `{{App}}` and `{{ClientName}}`:
+
+| `{{App}}` | When |
+| --- | --- |
+| `SSO (authelia): No allowed role` | The person has none of the provider's `roles` |
+| `SSO (authelia): The account is disabled` | The Jellyfin account is disabled |
+| `SSO (authelia): The account may not be used from outside the local network` | The account does not allow remote connections |
+| `SSO (authelia): The account may not be used at this time` | It is outside the account's access schedule |
+| `SSO (authelia): The login has expired, or was not started here` | The login was not finished in time, or the callback address was opened directly |
+| `SSO (authelia): The provider did not start the login` | The provider cannot be reached, or refused the request |
+| `SSO (authelia): The provider did not confirm the login` | The same, on the way back from the provider |
+| `SSO (authelia): The SAML response is not valid` | The response has expired, or its signature is not the provider's |
+| `SSO (authelia): The sign-in could not be finished` | Jellyfin failed to open the session. The log has the error |
+| `Password sign-in: It is turned off` | Password sign-in is [turned off](#turning-off-password-sign-in) |
+
+If Jellyfin itself refuses the session, for example because the account has too many, its own reason is given.
+
+A sign-in that is refused before the provider says whose it is has the username `(unknown)`. Those are reported at most once a minute for each reason and provider. The server log has every one.
 
 ### Linking existing accounts
 
