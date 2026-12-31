@@ -78,7 +78,7 @@ public class RefusedSignIns
                 RemoteEndPoint = context.GetNormalizedRemoteIP().ToString()
             })).ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
             // The answer to whoever is signing in stays what it was.
             _logger.LogError(e, "Could not report a refused sign-in to Jellyfin");
