@@ -23,6 +23,9 @@ namespace Jellyfin.Plugin.SsoAuthentication.Tests;
 /// </summary>
 public sealed class PasswordSignInTests
 {
+    private readonly RecordingLogger<PasswordSignInFilter> _log = new();
+    private readonly RefusalRecorder _refusals = new();
+
     [Theory]
     [InlineData("false")]
     [InlineData("False")]
@@ -50,7 +53,7 @@ public sealed class PasswordSignInTests
     [Fact]
     public void Turned_off_every_request_passes_the_filter()
     {
-        var services = new ServiceCollection().AddLogging();
+        var services = new ServiceCollection().AddLogging().AddSingleton(new RefusalRecorder().Reporter);
 
         PluginServiceRegistrator.Register(services, "false");
 
@@ -85,22 +88,21 @@ public sealed class PasswordSignInTests
 
         using (new EnvironmentVariable(null))
         {
-            // Nothing of the switch: only automatic sign-in's filter, which every server gets.
+            // Nothing of the switch: only what every server gets.
             var services = new ServiceCollection();
             new PluginServiceRegistrator().RegisterServices(services, Substitute.For<IServerApplicationHost>());
-            var only = Assert.Single(services);
-            Assert.Equal(typeof(AutoSignInStartupFilter), only.ImplementationType);
+            Assert.Equal([typeof(AutoSignInStartupFilter), typeof(RefusedSignIns)], services.Select(service => service.ImplementationType));
         }
     }
 
     [Theory]
     [InlineData("Users/AuthenticateByName")]
     [InlineData("users/authenticatebyname")]
-    public void A_password_sign_in_is_refused_as_forbidden(string route)
+    public async Task A_password_sign_in_is_refused_as_forbidden(string route)
     {
         var context = Request(route);
 
-        new PasswordSignInFilter(new RecordingLogger<PasswordSignInFilter>()).OnResourceExecuting(context);
+        Assert.False(await Passes(context));
 
         // 403, not 401: Jellyfin Web says "invalid username or password" for 401, which would send
         // people looking for a password that is not the problem.
@@ -119,19 +121,19 @@ public sealed class PasswordSignInTests
     [InlineData("Users/Me")]
     [InlineData("Startup/User")]
     [InlineData(null)]
-    public void Every_other_request_goes_through(string? route)
+    public async Task Every_other_request_goes_through(string? route)
     {
         var context = Request(route);
-        var log = new RecordingLogger<PasswordSignInFilter>();
 
-        new PasswordSignInFilter(log).OnResourceExecuting(context);
+        Assert.True(await Passes(context));
 
         Assert.Null(context.Result);
-        Assert.Empty(log.Entries);
+        Assert.Empty(_log.Entries);
+        Assert.Empty(_refusals.Reported);
     }
 
     [Fact]
-    public void Sign_in_through_the_plugin_goes_through()
+    public async Task Sign_in_through_the_plugin_goes_through()
     {
         // Every route the plugin answers, as its attributes declare them.
         var routes = typeof(SSOController).GetMethods()
@@ -143,40 +145,20 @@ public sealed class PasswordSignInTests
 
         foreach (var context in routes.Select(Request))
         {
-            new PasswordSignInFilter(new RecordingLogger<PasswordSignInFilter>()).OnResourceExecuting(context);
+            Assert.True(await Passes(context));
             Assert.Null(context.Result);
         }
     }
 
     [Fact]
-    public void A_refusal_is_logged_with_the_address_it_came_from()
+    public async Task A_refusal_is_logged_and_reported_with_the_address_it_came_from()
     {
-        var context = Request("Users/AuthenticateByName");
-        context.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.7");
-        var log = new RecordingLogger<PasswordSignInFilter>();
+        Assert.False(await Passes(Request("Users/AuthenticateByName")));
 
-        new PasswordSignInFilter(log).OnResourceExecuting(context);
-
-        var (level, message) = Assert.Single(log.Entries);
+        _refusals.AssertOnly("(unknown)", "Password sign-in: It is turned off");
+        var (level, message) = Assert.Single(_log.Entries);
         Assert.Equal(LogLevel.Information, level);
         Assert.Equal("Refused a password sign-in from 192.0.2.7: JELLYFIN_ENABLE_PASSWORD_LOGIN is false", message);
-    }
-
-    [Fact]
-    public void Finishing_an_allowed_request_keeps_its_response()
-    {
-        var executing = Request("Users/AuthenticateWithQuickConnect");
-        var log = new RecordingLogger<PasswordSignInFilter>();
-        var filter = new PasswordSignInFilter(log);
-        filter.OnResourceExecuting(executing);
-        Assert.Null(executing.Result);
-        var result = new OkObjectResult("session");
-        var executed = new ResourceExecutedContext(executing, executing.Filters) { Result = result };
-
-        filter.OnResourceExecuted(executed);
-
-        Assert.Same(result, executed.Result);
-        Assert.Empty(log.Entries);
     }
 
     [Fact]
@@ -225,6 +207,18 @@ public sealed class PasswordSignInTests
         Assert.Contains(scope.Logger.Entries, entry => entry.Message.StartsWith("Password sign-in is off", StringComparison.Ordinal));
     }
 
+    /// <summary>Whether the filter lets the request on to its action.</summary>
+    private async Task<bool> Passes(ResourceExecutingContext context)
+    {
+        var passed = false;
+        await new PasswordSignInFilter(_log, _refusals.Reporter).OnResourceExecutionAsync(context, () =>
+        {
+            passed = true;
+            return Task.FromResult(new ResourceExecutedContext(context, context.Filters));
+        });
+        return passed;
+    }
+
     /// <summary>A request routed to the action with this attribute route, or a conventional one for null.</summary>
     private static ResourceExecutingContext Request(string? route)
     {
@@ -233,8 +227,10 @@ public sealed class PasswordSignInTests
             AttributeRouteInfo = route is null ? null : new AttributeRouteInfo { Template = route }
         };
 
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.7");
         return new ResourceExecutingContext(
-            new ActionContext(new DefaultHttpContext(), new RouteData(), action),
+            new ActionContext(context, new RouteData(), action),
             new List<IFilterMetadata>(),
             new List<IValueProviderFactory>());
     }

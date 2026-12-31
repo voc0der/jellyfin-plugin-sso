@@ -2,6 +2,7 @@ using Jellyfin.Plugin.SsoAuthentication.Api;
 using Jellyfin.Plugin.SsoAuthentication.Config;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 
 namespace Jellyfin.Plugin.SsoAuthentication.Tests;
@@ -36,12 +37,14 @@ public sealed class OidEndpointTests : IDisposable
     public async Task A_callback_for_an_unknown_provider_is_refused()
     {
         Assert.IsType<BadRequestObjectResult>(await _harness.Create().OidPost("nope", "state"));
+        Assert.Empty(_harness.Refusals.Reported);
     }
 
     [Fact]
     public async Task A_callback_without_state_is_refused()
     {
         Assert.IsType<BadRequestObjectResult>(await _harness.Create().OidPost("authelia", string.Empty));
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (authelia): The login has expired, or was not started here");
     }
 
     [Fact]
@@ -50,6 +53,7 @@ public sealed class OidEndpointTests : IDisposable
         var result = await _harness.Create().OidPost("authelia", "forged-state");
 
         Assert.Equal("Invalid or expired state", Assert.IsType<BadRequestObjectResult>(result).Value);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (authelia): The login has expired, or was not started here");
     }
 
     [Fact]
@@ -66,6 +70,9 @@ public sealed class OidEndpointTests : IDisposable
         var result = await _harness.Create().OidAuth("authelia", FromBrowser("forged-state"));
 
         Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(result).StatusCode);
+        _harness.Refusals.AssertOnly("(unknown)", "SSO (authelia): The login has expired, or was not started here");
+        Assert.Contains(_harness.Log.Entries, entry => entry.Level == LogLevel.Warning
+            && entry.Message == "Refused an SSO sign-in from 192.0.2.7 as (unknown): The login has expired, or was not started here");
         await _harness.Sessions.DidNotReceiveWithAnyArgs().AuthenticateDirect(default!);
     }
 

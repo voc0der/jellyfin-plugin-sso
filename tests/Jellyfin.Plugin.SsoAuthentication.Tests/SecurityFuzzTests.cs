@@ -94,7 +94,7 @@ public sealed class SecurityFuzzTests(ITestOutputHelper output)
             SamlIdentityProvider.Base64(Tamper(signed, random, iteration)), async input =>
         {
             controller.Request.Form = new FormCollection(new Dictionary<string, StringValues> { ["SAMLResponse"] = input });
-            Refused(controller.SamlPost("test"));
+            Refused(await controller.SamlPost("test"));
             Refused(await controller.SamlAuth("test", Browser(input)));
             Refused(await controller.AddCanonicalLink("saml", "test", user.Id, Browser(input)));
             Assert.Empty(config.CanonicalLinks);

@@ -1,5 +1,6 @@
 using System;
 using System.Net.Mime;
+using System.Threading.Tasks;
 using MediaBrowser.Common.Extensions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -67,7 +68,7 @@ internal static class PasswordSignIn
 /// sessions already signed in are left alone. So are other plugins' passwords, such as LDAP's:
 /// they are checked behind the same action, and refused with it.
 /// </remarks>
-internal sealed class PasswordSignInFilter : IResourceFilter
+internal sealed class PasswordSignInFilter : IAsyncResourceFilter
 {
     /// <summary>
     /// The action is recognised by its route, the address every Jellyfin client signs in at, which
@@ -77,21 +78,25 @@ internal sealed class PasswordSignInFilter : IResourceFilter
     internal const string Route = "Users/AuthenticateByName";
 
     private readonly ILogger<PasswordSignInFilter> _logger;
+    private readonly RefusedSignIns _refusedSignIns;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PasswordSignInFilter"/> class.
     /// </summary>
     /// <param name="logger">Instance of the <see cref="ILogger{PasswordSignInFilter}"/> interface.</param>
-    public PasswordSignInFilter(ILogger<PasswordSignInFilter> logger)
+    /// <param name="refusedSignIns">Reports the sign-ins this filter refuses.</param>
+    public PasswordSignInFilter(ILogger<PasswordSignInFilter> logger, RefusedSignIns refusedSignIns)
     {
         _logger = logger;
+        _refusedSignIns = refusedSignIns;
     }
 
     /// <inheritdoc />
-    public void OnResourceExecuting(ResourceExecutingContext context)
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         if (!string.Equals(context.ActionDescriptor.AttributeRouteInfo?.Template, Route, StringComparison.OrdinalIgnoreCase))
         {
+            await next().ConfigureAwait(false);
             return;
         }
 
@@ -101,6 +106,7 @@ internal sealed class PasswordSignInFilter : IResourceFilter
             "Refused a password sign-in from {RemoteIp}: {Variable} is false",
             context.HttpContext.GetNormalizedRemoteIP(),
             PasswordSignIn.EnvironmentVariable);
+        await _refusedSignIns.Report(context.HttpContext, "Password sign-in: It is turned off").ConfigureAwait(false);
 
         context.Result = new ContentResult
         {
@@ -108,10 +114,5 @@ internal sealed class PasswordSignInFilter : IResourceFilter
             ContentType = MediaTypeNames.Text.Plain,
             Content = "Signing in with a password is turned off on this server. Sign in with SSO, or with Quick Connect."
         };
-    }
-
-    /// <inheritdoc />
-    public void OnResourceExecuted(ResourceExecutedContext context)
-    {
     }
 }

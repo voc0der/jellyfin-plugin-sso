@@ -15,6 +15,8 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.SsoAuthentication.Config;
 using Jellyfin.Plugin.SsoAuthentication.Helpers;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Common.Extensions;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Authentication;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
@@ -44,6 +46,11 @@ public class SSOController : ControllerBase
     /// </summary>
     private const string JellyfinPasswordProvider = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 
+    // Why sign-ins are refused, where more than one place refuses them.
+    private const string NotStarted = "The login has expired, or was not started here";
+    private const string NoAllowedRole = "No allowed role";
+    private const string InvalidSaml = "The SAML response is not valid";
+
     private readonly IUserManager _userManager;
     private readonly ISessionManager _sessionManager;
     private readonly IAuthorizationContext _authContext;
@@ -53,6 +60,8 @@ public class SSOController : ControllerBase
     private readonly IProviderManager _providerManager;
     private readonly IServerConfigurationManager _serverConfigurationManager;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly INetworkManager _networkManager;
+    private readonly RefusedSignIns _refusedSignIns;
     private static readonly IDictionary<string, TimedAuthorizeState> StateManager = new Dictionary<string, TimedAuthorizeState>();
 
     /// <summary>
@@ -67,6 +76,8 @@ public class SSOController : ControllerBase
     /// <param name="providerManager">Instance of the <see cref="IProviderManager"/> interface.</param>
     /// <param name="httpClientFactory">Instance of the <see cref="IHttpClientFactory"/> interface.</param>
     /// <param name="serverConfigurationManager">Instance of the <see cref="IServerConfigurationManager"/> interface.</param>
+    /// <param name="networkManager">Instance of the <see cref="INetworkManager"/> interface.</param>
+    /// <param name="refusedSignIns">Reports the sign-ins this controller refuses.</param>
     public SSOController(
         ILogger<SSOController> logger,
         ILoggerFactory loggerFactory,
@@ -76,7 +87,9 @@ public class SSOController : ControllerBase
         ICryptoProvider cryptoProvider,
         IProviderManager providerManager,
         IHttpClientFactory httpClientFactory,
-        IServerConfigurationManager serverConfigurationManager)
+        IServerConfigurationManager serverConfigurationManager,
+        INetworkManager networkManager,
+        RefusedSignIns refusedSignIns)
     {
         _sessionManager = sessionManager;
         _userManager = userManager;
@@ -87,6 +100,8 @@ public class SSOController : ControllerBase
         _providerManager = providerManager;
         _serverConfigurationManager = serverConfigurationManager;
         _httpClientFactory = httpClientFactory;
+        _networkManager = networkManager;
+        _refusedSignIns = refusedSignIns;
         _logger.LogInformation("SSO Controller initialized");
     }
 
@@ -117,11 +132,13 @@ public class SSOController : ControllerBase
         {
             if (string.IsNullOrEmpty(state))
             {
+                await ReportRefusal(provider, NotStarted).ConfigureAwait(false);
                 return BadRequest("Missing state");
             }
 
             if (!StateManager.TryGetValue(state, out var timedState))
             {
+                await ReportRefusal(provider, NotStarted).ConfigureAwait(false);
                 return BadRequest("Invalid or expired state");
             }
 
@@ -153,7 +170,7 @@ public class SSOController : ControllerBase
             options.Policy.Discovery.ValidateIssuerName = !config.DoNotValidateIssuerName;
             var oidcClient = new OidcClient(options);
             var currentState = timedState.State;
-            var result = await oidcClient.ProcessResponseAsync(Request.QueryString.Value, currentState).ConfigureAwait(false);
+            var result = await Answer(oidcClient.ProcessResponseAsync(Request.QueryString.Value, currentState), provider, "The provider did not confirm the login").ConfigureAwait(false);
 
             if (result.IsError)
             {
@@ -297,12 +314,15 @@ public class SSOController : ControllerBase
             }
             else
             {
+                // The state holds the subject by now, which for many providers is only a number.
+                var username = result.User.FindFirst(config.DefaultUsernameClaim?.Trim() ?? "preferred_username")?.Value ?? timedState.Username;
                 _logger.LogWarning(
                     "OpenID user {Username} has one or more incorrect role claims: {@Claims}. Expected any one of: {@ExpectedClaims}",
-                    timedState.Username,
+                    username,
                     result.User.Claims.Select(o => new { o.Type, o.Value }),
                     config.Roles);
 
+                await ReportRefusal(provider, NoAllowedRole, username).ConfigureAwait(false);
                 return ReturnError(StatusCodes.Status401Unauthorized, "Error. Check permissions.");
             }
         }
@@ -370,7 +390,7 @@ public class SSOController : ControllerBase
             options.Policy.Discovery.RequireHttps = !config.DisableHttps;
             options.Policy.Discovery.ValidateIssuerName = !config.DoNotValidateIssuerName;
             var oidcClient = new OidcClient(options);
-            var state = await oidcClient.PrepareLoginAsync().ConfigureAwait(false);
+            var state = await Answer(oidcClient.PrepareLoginAsync(), provider, "The provider did not start the login").ConfigureAwait(false);
 
             if (state.IsError)
             {
@@ -483,10 +503,10 @@ public class SSOController : ControllerBase
             {
                 if (kvp.Value.State.State.Equals(response.Data) && kvp.Value.Valid)
                 {
-                    Guid userId = await CreateCanonicalLinkAndUserIfNotExist("oid", provider, kvp.Value.Username);
-
-                    var authenticationResult = await Authenticate(
-                        userId,
+                    var authenticationResult = await SignIn(
+                        "oid",
+                        provider,
+                        kvp.Value.Username,
                         kvp.Value.Admin,
                         config.EnableAuthorization,
                         config.EnableAllFolders,
@@ -501,6 +521,8 @@ public class SSOController : ControllerBase
                     return Ok(authenticationResult);
                 }
             }
+
+            await ReportRefusal(provider, NotStarted).ConfigureAwait(false);
         }
 
         return Problem("Something went wrong");
@@ -517,7 +539,7 @@ public class SSOController : ControllerBase
     /// <returns>A webpage that will complete the client-side flow.</returns>
     [HttpPost("SAML/p/{provider}")]
     [HttpPost("SAML/post/{provider}")]
-    public ActionResult SamlPost(string provider, [FromQuery] string relayState = null)
+    public async Task<ActionResult> SamlPost(string provider, [FromQuery] string relayState = null)
     {
         SamlConfig config;
         try
@@ -541,6 +563,7 @@ public class SSOController : ControllerBase
 
             if (!samlResponse.IsValid())
             {
+                await ReportRefusal(provider, InvalidSaml).ConfigureAwait(false);
                 return Problem("Invalid SAML signature");
             }
 
@@ -561,6 +584,7 @@ public class SSOController : ControllerBase
                 samlResponse.GetNameID(),
                 samlResponse.GetCustomAttributes("Role"),
                 config.Roles);
+            await ReportRefusal(provider, NoAllowedRole, samlResponse.GetNameID()).ConfigureAwait(false);
             return ReturnError(StatusCodes.Status401Unauthorized, "Error. Check permissions.");
         }
 
@@ -685,6 +709,7 @@ public class SSOController : ControllerBase
 
             if (!samlResponse.IsValid())
             {
+                await ReportRefusal(provider, InvalidSaml).ConfigureAwait(false);
                 return Problem("Invalid SAML signature");
             }
 
@@ -697,6 +722,7 @@ public class SSOController : ControllerBase
                     samlResponse.GetNameID(),
                     samlResponse.GetCustomAttributes("Role"),
                     config.Roles);
+                await ReportRefusal(provider, NoAllowedRole, samlResponse.GetNameID()).ConfigureAwait(false);
                 return ReturnError(StatusCodes.Status401Unauthorized, "Error. Check permissions.");
             }
 
@@ -733,10 +759,10 @@ public class SSOController : ControllerBase
                 }
             }
 
-            Guid userId = await CreateCanonicalLinkAndUserIfNotExist("saml", provider, samlResponse.GetNameID());
-
-            var authenticationResult = await Authenticate(
-                userId,
+            var authenticationResult = await SignIn(
+                "saml",
+                provider,
+                samlResponse.GetNameID(),
                 isAdmin,
                 config.EnableAuthorization,
                 config.EnableAllFolders,
@@ -1093,9 +1119,11 @@ public class SSOController : ControllerBase
     }
 
     /// <summary>
-    /// Authenticates the user with the given information.
+    /// Signs in someone the provider has vouched for, and reports it if Jellyfin will not have them.
     /// </summary>
-    /// <param name="userId">The user id of the user to authenticate.</param>
+    /// <param name="mode">The mode of the function; SAML or OID.</param>
+    /// <param name="provider">The name of the provider.</param>
+    /// <param name="canonicalName">The provider's name for them.</param>
     /// <param name="isAdmin">Determines whether this user is an administrator.</param>
     /// <param name="enableAuthorization">Determines whether RBAC is used for this user.</param>
     /// <param name="enableAllFolders">Determines whether all folders are enabled.</param>
@@ -1105,11 +1133,27 @@ public class SSOController : ControllerBase
     /// <param name="authResponse">The client information to authenticate the user with.</param>
     /// <param name="defaultProvider">The default provider of the user to be set after logging in.</param>
     /// <param name="avatarUrl">The new avatar url for the user.</param>
+    private async Task<AuthenticationResult> SignIn(string mode, string provider, string canonicalName, bool isAdmin, bool enableAuthorization, bool enableAllFolders, string[] enabledFolders, bool enableLiveTv, bool enableLiveTvAdmin, AuthResponse authResponse, string defaultProvider, string avatarUrl)
+    {
+        try
+        {
+            var userId = await CreateCanonicalLinkAndUserIfNotExist(mode, provider, canonicalName).ConfigureAwait(false);
+            return await Authenticate(userId, isAdmin, enableAuthorization, enableAllFolders, enabledFolders, enableLiveTv, enableLiveTvAdmin, authResponse, defaultProvider, avatarUrl).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // Jellyfin's own reasons are for people to read. Anything else is a fault, and in the log.
+            await ReportRefusal(provider, e is SecurityException ? e.Message.TrimEnd('.') : "The sign-in could not be finished", canonicalName).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     private async Task<AuthenticationResult> Authenticate(Guid userId, bool isAdmin, bool enableAuthorization, bool enableAllFolders, string[] enabledFolders, bool enableLiveTv, bool enableLiveTvAdmin, AuthResponse authResponse, string defaultProvider, string avatarUrl)
     {
         // The caller has just found or created this account.
         User user = _userManager.GetUserById(userId)
             ?? throw new InvalidOperationException("The account signing in no longer exists.");
+        RefuseRestricted(user, enableAuthorization ? isAdmin : user.HasPermission(PermissionKind.IsAdministrator));
         if (enableAuthorization)
         {
             user.SetPermission(PermissionKind.IsAdministrator, isAdmin);
@@ -1137,6 +1181,7 @@ public class SSOController : ControllerBase
         authRequest.AppVersion = authResponse.AppVersion;
         authRequest.DeviceId = authResponse.DeviceID;
         authRequest.DeviceName = authResponse.DeviceName;
+        authRequest.RemoteEndPoint = HttpContext.GetNormalizedRemoteIP().ToString();
         _logger.LogInformation("Auth request created...");
         if (!string.IsNullOrEmpty(defaultProvider))
         {
@@ -1250,6 +1295,61 @@ public class SSOController : ControllerBase
         }
 
         return samlResponse.GetCustomAttributes("Role").Any(role => config.Roles.Contains(role));
+    }
+
+    /// <summary>
+    /// Refuses an account Jellyfin would refuse with a password. It opens a session for one without
+    /// asking, reports a successful sign-in, and then turns away everything the session is used for.
+    /// </summary>
+    private void RefuseRestricted(User user, bool isAdmin)
+    {
+        if (user.HasPermission(PermissionKind.IsDisabled))
+        {
+            throw new SecurityException("The account is disabled.");
+        }
+
+        if (!user.HasPermission(PermissionKind.EnableRemoteAccess) && !_networkManager.IsInLocalNetwork(HttpContext.GetNormalizedRemoteIP()))
+        {
+            throw new SecurityException("The account may not be used from outside the local network.");
+        }
+
+        // Jellyfin holds a session to this unless it is an administrator's.
+        if (!isAdmin && !user.IsParentalScheduleAllowed())
+        {
+            throw new SecurityException("The account may not be used at this time.");
+        }
+    }
+
+    /// <summary>
+    /// Waits for the provider's answer, and reports the sign-in if it is an error or never comes.
+    /// </summary>
+    private async Task<T> Answer<T>(Task<T> request, string provider, string failure)
+        where T : Result
+    {
+        var succeeded = false;
+        try
+        {
+            var result = await request.ConfigureAwait(false);
+            succeeded = !result.IsError;
+            return result;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                await ReportRefusal(provider, failure).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private Task ReportRefusal(string provider, string reason, string username = null)
+    {
+        _logger.LogWarning(
+            "Refused an SSO sign-in from {RemoteIp} as {Username}: {Reason}",
+            HttpContext.GetNormalizedRemoteIP(),
+            username ?? RefusedSignIns.Unknown,
+            reason);
+        return _refusedSignIns.Report(HttpContext, $"SSO ({provider}): {reason}", username);
     }
 
     private ContentResult ReturnError(int code, string message)

@@ -33,6 +33,9 @@ internal sealed class OidIdentityProvider : HttpMessageHandler
 
     public bool RejectToken { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the provider answers nothing at all.</summary>
+    public bool Unreachable { get; set; }
+
     public bool RejectUserInfo { get; set; }
 
     public string? UserInfoSubject { get; set; }
@@ -53,6 +56,11 @@ internal sealed class OidIdentityProvider : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (Unreachable)
+        {
+            throw new HttpRequestException("Connection refused");
+        }
+
         var path = request.RequestUri!.AbsolutePath;
         Requests.Add((path, request.Headers.UserAgent.ToString()));
         switch (path)
